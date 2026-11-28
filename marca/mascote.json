@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "id": "pagecraft",
+  "name": "PageCraft",
+  "body": {
+    "path": "M31 12 H58 V22 Q58 30 66 30 H78 V79 Q78 88 69 88 H31 Q22 88 22 79 V21 Q22 12 31 12 Z M63 12 L78 26 H68 Q63 26 63 21 Z"
+  },
+  "eyes": {
+    "x": 50,
+    "y": 56,
+    "spacing": 15,
+    "scale": 1.1
+  }
+}
