@@ -14,7 +14,9 @@ export type ParamDef =
   | { k: string; label: string; type: 'select'; options: { v: string; label: string }[]; def: string }
   | { k: string; label: string; type: 'color'; def: string }
   | { k: string; label: string; type: 'text'; def: string; hint?: string }
-  | { k: string; label: string; type: 'toggle'; def: boolean };
+  | { k: string; label: string; type: 'toggle'; def: boolean }
+  /** upload + conversion on the local server; the value is the base path (base.mp4, base-m.mp4, base.jpg, base-m.jpg) */
+  | { k: string; label: string; type: 'video'; def: string };
 export type Opts = Record<string, string | number | boolean>;
 export interface EffectUse {
   id: string;
@@ -1051,6 +1053,121 @@ export const EFFECTS: EffectDef[] = [
   },
 
   // ═════════ SEÇÃO ═════════
+  {
+    id: 'scroll-video',
+    cat: 'secao',
+    name: 'Vídeo no scroll',
+    desc: 'Suba um vídeo: ele vira o fundo da seção e anda conforme a pessoa rola, como tour de apartamento ou carro passando.',
+    params: [
+      { k: 'video', label: 'Vídeo', type: 'video', def: '' },
+      { k: 'speed', label: 'Velocidade', type: 'range', min: 0.25, max: 3, step: 0.25, unit: '×', def: 1 },
+      { k: 'texts', label: 'Textos da seção', type: 'select', options: [{ v: 'seq', label: 'Um por vez' }, { v: 'fixed', label: 'Todos' }], def: 'seq' },
+      { k: 'dim', label: 'Escurecer o vídeo', type: 'range', min: 0, max: 80, unit: '%', def: 25 },
+      { k: 'smooth', label: 'Suavidade', type: 'range', min: 0, max: 100, unit: '%', def: 60 },
+    ],
+    run(el, o, ctx) {
+      const base = str(o.video, '');
+      const parent = el.parentElement;
+      // sem vídeo ou com "reduzir movimento": fica a capa (fundo salvo na seção)
+      if (!base || !parent || ctx.reduce) return;
+      unclipAncestors(el, ctx);
+      // celular em pé usa a versão vertical leve (decidido uma vez)
+      const mob = typeof matchMedia === 'function' && matchMedia('(orientation: portrait) and (max-width: 900px)').matches;
+      const src = `${base}${mob ? '-m' : ''}.mp4`;
+
+      // outer dá a distância de rolagem; stage fica preso na tela com o vídeo atrás da seção
+      // 1× = 4 s de vídeo por tela rolada (+ 1 tela de entrada). A duração vem do upload; sem ela, lê do vídeo.
+      const speed = Math.max(0.1, num(o.speed, 1));
+      const lengthFor = (d: number) => Math.max(150, 100 + (d / (4 * speed)) * 100);
+      const known = num(o.dur, 0);
+      const outer = ctx.node('div', parent, `position:relative;height:${known ? lengthFor(known) : num(o.length, 500)}vh`, el);
+      const stage = ctx.node('div', outer, 'position:sticky;top:0;height:100vh;height:100lvh;overflow:hidden;isolation:isolate');
+      const next = el.nextSibling;
+      stage.appendChild(el);
+      ctx.cleanup(() => {
+        if (next && next.parentNode === parent) parent.insertBefore(el, next);
+        else if (outer.parentNode === parent) parent.insertBefore(el, outer);
+        else parent.appendChild(el);
+      });
+      const v = ctx.node('video', stage, 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-2;pointer-events:none', el);
+      v.muted = true;
+      v.playsInline = true;
+      v.preload = 'auto';
+      v.setAttribute('muted', '');
+      v.setAttribute('playsinline', '');
+      v.poster = `${base}${mob ? '-m' : ''}.jpg`;
+      const dim = num(o.dim, 25) / 100;
+      if (dim > 0) ctx.node('div', stage, `position:absolute;inset:0;z-index:-1;pointer-events:none;background:rgba(0,0,0,${dim})`, el);
+      ctx.css(el, { position: 'relative', height: '100%', 'min-height': '100%', 'box-sizing': 'border-box', margin: '0', 'background-image': 'none', 'background-color': 'transparent' });
+
+      // baixa o arquivo inteiro e toca da memória: buscar um quadro não espera a rede
+      const ac = typeof AbortController === 'function' ? new AbortController() : null;
+      let url = '';
+      ctx.cleanup(() => {
+        ac?.abort();
+        v.removeAttribute('src');
+        if (url) URL.revokeObjectURL(url);
+      });
+      const load = () =>
+        fetch(src, ac ? { signal: ac.signal } : undefined)
+          .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
+          .then((b) => {
+            url = URL.createObjectURL(b.type ? b : new Blob([b], { type: 'video/mp4' }));
+            v.src = url;
+          })
+          .catch(() => {
+            if (!ac?.signal.aborted) v.src = src;
+          });
+      if (ctx.test || typeof IntersectionObserver !== 'function') load();
+      else {
+        // só baixa quando a seção está a ~1,5 tela de distância
+        const io = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && (io.disconnect(), load()), { rootMargin: '150% 0px' });
+        io.observe(outer);
+        ctx.cleanup(() => io.disconnect());
+      }
+      let dur = 0;
+      ctx.on(v, 'loadedmetadata', () => {
+        dur = Math.max(0, v.duration - 0.001);
+        if (!known && dur) outer.style.height = `${lengthFor(dur)}vh`;
+      });
+
+      // textos: um de cada vez, no mesmo lugar, conforme rola
+      let box: HTMLElement = el;
+      while (box.children.length === 1 && box.firstElementChild instanceof HTMLElement && !box.firstElementChild.matches('img,video,svg,picture')) box = box.firstElementChild;
+      const kids = Array.from(box.children).filter((k): k is HTMLElement => k instanceof HTMLElement && !k.hasAttribute(RT_ATTR));
+      const seq = str(o.texts, 'seq') === 'seq' && kids.length > 1;
+      if (seq) {
+        ctx.css(box, { display: 'grid', 'align-content': 'center' });
+        kids.forEach((k) => ctx.css(k, { 'grid-area': '1 / 1', opacity: '0', transform: 'translateY(24px)', transition: 'none' }));
+      }
+      const follow = lerp(0.6, 0.06, clamp(num(o.smooth, 60) / 100));
+      let cur = 0;
+      let last = -1;
+      ctx.loop(el, () => {
+        const r = outer.getBoundingClientRect();
+        const p = ctx.test ? ctx.progress(el) : clamp(-r.top / Math.max(1, r.height - window.innerHeight));
+        if (seq && p !== last) {
+          last = p;
+          const n = kids.length;
+          const seg = 1 / n;
+          const f = seg * 0.22;
+          kids.forEach((k, i) => {
+            const a = i * seg;
+            const b = a + seg;
+            let op = i === 0 ? 1 : clamp((p - a) / f);
+            if (i < n - 1) op = Math.min(op, clamp((b - p) / f));
+            k.style.opacity = op.toFixed(3);
+            k.style.transform = `translateY(${((1 - op) * 24).toFixed(1)}px)`;
+          });
+        }
+        if (!dur) return;
+        const target = p * dur;
+        cur = Math.abs(target - cur) < 1 / 240 ? target : cur + (target - cur) * follow;
+        // nunca empilha buscas: espera a anterior terminar
+        if (!v.seeking && Math.abs(v.currentTime - cur) > 1 / 120) v.currentTime = cur;
+      });
+    },
+  },
   {
     id: 'pin-cover',
     cat: 'secao',

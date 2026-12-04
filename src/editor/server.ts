@@ -42,3 +42,44 @@ export function diag(event: string, data: Record<string, unknown> = {}) {
       fetch('/api/client-log', { method: 'POST', body, keepalive: true }).catch(() => {});
   } catch {}
 }
+
+export interface VideoReady {
+  /** path relative to the page, without extension (base.mp4, base-m.mp4, base.jpg, base-m.jpg) */
+  base: string;
+  /** seconds */
+  duration: number;
+}
+
+/**
+ * Sends a video to <workspace>/.pagecraft/uploads and waits for the local ffmpeg conversion.
+ * onStep: ('upload' | 'convert', 0–1). No AI involved.
+ */
+export function uploadVideo(file: File, onStep: (phase: 'upload' | 'convert', p: number) => void): Promise<VideoReady> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/upload-video');
+    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+    xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
+    xhr.upload.onprogress = (e) => e.lengthComputable && onStep('upload', e.loaded / e.total);
+    xhr.onerror = () => reject(new Error('Falhou o envio do vídeo.'));
+    xhr.onload = () => {
+      let data: { job?: string; error?: string } = {};
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {}
+      if (xhr.status !== 200 || !data.job) return reject(new Error(data.error || `HTTP ${xhr.status}`));
+      onStep('convert', 0);
+      const poll = () =>
+        fetch(`/api/video-job?id=${encodeURIComponent(data.job!)}`)
+          .then((r) => json<{ state: string; progress: number; error: string; base: string; duration: number }>(r))
+          .then((j) => {
+            if (j.state === 'done') return resolve({ base: j.base, duration: j.duration || 0 });
+            if (j.state === 'error') return reject(new Error(j.error || 'Não consegui preparar o vídeo.'));
+            onStep('convert', j.progress || 0);
+            setTimeout(poll, 600);
+          }, reject);
+      poll();
+    };
+    xhr.send(file);
+  });
+}

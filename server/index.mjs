@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
 import { findShapes } from './shapes.mjs';
 import { reviewEnabled, shotVariant, REVIEW_SYSTEM } from './review.mjs';
 import { detectEngines, runWorker, parseVariants, variantInstruction, SWAP_SYSTEM, BRIEF_SYSTEM } from './worker.mjs';
@@ -44,6 +45,9 @@ const MIME_TYPES = {
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.ttf': 'font/ttf',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
 };
 
 function readJson(filePath, fallback) {
@@ -378,6 +382,81 @@ function safeJoin(base, rel) {
   return resolved;
 }
 
+/** Streams a file with Content-Length and Range support (Safari only plays video that way). */
+function sendFile(req, res, full, extraHeaders = {}) {
+  const size = fs.statSync(full).size;
+  const type = MIME_TYPES[path.extname(full).toLowerCase()] || 'application/octet-stream';
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+  if (m && (m[1] || m[2])) {
+    let start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
+    let end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+    if (start >= size || start > end) {
+      res.writeHead(416, { 'Content-Range': `bytes */${size}` });
+      return res.end();
+    }
+    res.writeHead(206, { ...extraHeaders, 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
+    return fs.createReadStream(full, { start, end }).pipe(res);
+  }
+  res.writeHead(200, { ...extraHeaders, 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Length': size });
+  fs.createReadStream(full).pipe(res);
+}
+
+// ── Vídeo no scroll: upload + conversão local com ffmpeg (sem IA, sem tokens) ──
+const videoJobs = new Map();
+let ffmpegOk = null;
+function hasFfmpeg() {
+  if (ffmpegOk !== null) return Promise.resolve(ffmpegOk);
+  return new Promise((resolve) => {
+    const p = spawn('ffmpeg', ['-version'], { stdio: 'ignore' });
+    p.on('error', () => resolve((ffmpegOk = false)));
+    p.on('close', (code) => resolve((ffmpegOk = code === 0)));
+  });
+}
+function run(cmd, args, onLine) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let err = '';
+    let buf = '';
+    let all = '';
+    p.stdout.on('data', (d) => {
+      all += d;
+      buf += d;
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      lines.forEach((l) => onLine?.(l));
+    });
+    p.stderr.on('data', (d) => (err = (err + d).slice(-2000)));
+    p.on('error', reject);
+    p.on('close', (code) => (code === 0 ? resolve(all) : reject(new Error(err.trim().split('\n').pop() || `${cmd} saiu com ${code}`))));
+  });
+}
+async function probe(file) {
+  const out = await run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=avg_frame_rate:format=duration', '-of', 'json', file]);
+  const j = JSON.parse(out || '{}');
+  const [a, b] = String(j.streams?.[0]?.avg_frame_rate || '30/1').split('/').map(Number);
+  return { duration: Number(j.format?.duration) || 0, fps: b ? a / b : 30 };
+}
+/** Same recipe as scroll-video/engine/make-video.sh: keyframe a cada 8 quadros, sem áudio, computador + celular + capas. */
+async function convertVideo(job) {
+  const { src, base } = job;
+  const { duration, fps } = await probe(src);
+  if (!duration) throw new Error('Não consegui ler esse vídeo.');
+  if (duration > 120) throw new Error('Vídeo longo demais: use até 2 minutos (o ideal é 10–30 s).');
+  const f = Math.min(30, Math.round(fps) || 30);
+  const enc = ['-c:v', 'libx264', '-preset', 'medium', '-profile:v', 'high', '-g', '8', '-keyint_min', '8', '-sc_threshold', '0', '-bf', '0', '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats'];
+  const pass = (vf, crf, out, from, to) =>
+    run('ffmpeg', ['-v', 'error', '-y', '-i', src, '-an', '-vf', vf, '-crf', String(crf), ...enc, out], (l) => {
+      const m = /^out_time_us=(\d+)/.exec(l);
+      if (m) job.progress = Math.min(to, from + (to - from) * (Number(m[1]) / 1e6 / duration));
+    });
+  await pass(`fps=${f},scale='min(1920,iw)':-2:flags=lanczos,format=yuv420p`, 22, `${base}.mp4`, 0, 0.7);
+  await pass(`fps=${f},crop='if(gt(iw/ih,9/16),ih*9/16,iw)':'if(gt(iw/ih,9/16),ih,iw*16/9)',scale='min(720,iw)':-2:flags=lanczos,format=yuv420p`, 23, `${base}-m.mp4`, 0.7, 0.97);
+  await run('ffmpeg', ['-v', 'error', '-y', '-i', `${base}.mp4`, '-frames:v', '1', '-q:v', '3', `${base}.jpg`]);
+  await run('ffmpeg', ['-v', 'error', '-y', '-i', `${base}-m.mp4`, '-frames:v', '1', '-q:v', '3', `${base}-m.jpg`]);
+  fs.rmSync(src, { force: true });
+  job.duration = duration;
+}
+
 const CANVAS_PATH = path.join(DIST_DIR, '__pc_canvas.js');
 const visitPages = new Map(); // file → html for /visit/
 
@@ -581,8 +660,7 @@ const server = http.createServer(async (req, res) => {
       res.end('Não encontrado');
       return;
     }
-    res.writeHead(200, { 'Content-Type': MIME_TYPES[path.extname(full).toLowerCase()] || 'application/octet-stream' });
-    fs.createReadStream(full).pipe(res);
+    sendFile(req, res, full);
     return;
   }
 
@@ -615,8 +693,7 @@ const server = http.createServer(async (req, res) => {
       res.end(injectBridge(html, url.searchParams.has('legacy')));
       return;
     }
-    res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-store' });
-    fs.createReadStream(full).pipe(res);
+    sendFile(req, res, full, { 'Cache-Control': 'no-store' });
     return;
   }
 
@@ -650,6 +727,61 @@ const server = http.createServer(async (req, res) => {
   }
 
   // API: Upload image into active workspace for inline <img> / background replacement
+  // API: Vídeo no scroll — recebe o arquivo cru (sem base64) e converte em segundo plano
+  if (req.method === 'POST' && pathname === '/api/upload-video') {
+    if (!(await hasFfmpeg())) {
+      req.resume();
+      return sendJson(res, 400, { error: 'Precisa do ffmpeg instalado para preparar o vídeo (no Mac: brew install ffmpeg).' });
+    }
+    const max = 1024 * 1024 * 1024;
+    if (Number(req.headers['content-length'] || 0) > max) {
+      req.resume();
+      return sendJson(res, 413, { error: 'Vídeo maior que 1 GB.' });
+    }
+    const id = `vid_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const uploadDir = path.join(state.workspaceDir, '.pagecraft', 'uploads');
+    fs.mkdirSync(uploadDir, { recursive: true });
+    const ext = (/\.(mp4|mov|webm|m4v|mkv)$/i.exec(String(req.headers['x-filename'] || ''))?.[1] || 'mp4').toLowerCase();
+    const src = path.join(uploadDir, `${id}.src.${ext}`);
+    const out = fs.createWriteStream(src);
+    let got = 0;
+    let failed = false;
+    req.on('data', (c) => {
+      got += c.length;
+      if (got > max && !failed) {
+        failed = true;
+        req.unpipe(out);
+        out.destroy();
+        fs.rmSync(src, { force: true });
+        sendJson(res, 413, { error: 'Vídeo maior que 1 GB.' });
+      }
+    });
+    req.pipe(out);
+    out.on('finish', () => {
+      if (failed) return;
+      const job = { id, state: 'running', progress: 0, src, base: path.join(uploadDir, id), rel: `.pagecraft/uploads/${id}`, error: '' };
+      videoJobs.set(id, job);
+      convertVideo(job).then(
+        () => ((job.state = 'done'), (job.progress = 1)),
+        (err) => {
+          job.state = 'error';
+          job.error = err.message;
+          fs.rmSync(src, { force: true });
+          console.warn('[pagecraft] vídeo:', err.message);
+        }
+      );
+      sendJson(res, 200, { ok: true, job: id });
+    });
+    out.on('error', (err) => !failed && sendJson(res, 500, { error: err.message }));
+    return;
+  }
+
+  if (req.method === 'GET' && pathname === '/api/video-job') {
+    const job = videoJobs.get(url.searchParams.get('id') || '');
+    if (!job) return sendJson(res, 404, { error: 'Conversão não encontrada.' });
+    return sendJson(res, 200, { state: job.state, progress: job.progress, error: job.error, duration: job.duration || 0, base: job.state === 'done' ? job.rel : '', previewBase: job.state === 'done' ? `/preview/${job.rel}` : '' });
+  }
+
   if (req.method === 'POST' && pathname === '/api/upload-image') {
     try {
       const body = await readBody(req);

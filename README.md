@@ -41,6 +41,9 @@ sem biblioteca externa.
 - **42 efeitos** (texto, bloco, seção e "palco": marquee, holofote, cartão holográfico, texto em
   círculo, grifo à mão, gruda e cresce…) + **motor de movimento** (aparecer, mouse, loop, scroll,
   por letra, 3D).
+- **Vídeo no scroll**: suba um vídeo numa seção e ele anda conforme a pessoa rola a página (tour de
+  imóvel, carro, produto). A conversão roda no seu computador com ffmpeg, sem IA e sem tokens. Para
+  montar páginas inteiras nesse estilo, veja a skill [scroll-video](https://github.com/matheusmongarde/scroll-video).
 - **Estados**: modo escuro automático, botões que trocam a página com transição de círculo.
 - **Recortes, formas, transições e degradê entre seções**.
 - **Tirar slop**: 32 regras que acham cara de "feito por IA" (contraste, texto genérico, acabamento)

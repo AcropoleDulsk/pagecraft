@@ -10,4 +10,4 @@ data/references.json
 data/references/
 # sobras dos testes
 tests/e2e/*.png
-tests/e2e/chrome-prof/
+tests/e2e/chrome-prof*/

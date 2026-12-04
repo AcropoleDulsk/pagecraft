@@ -1,10 +1,11 @@
 // "Efeitos" tab: professional effects for a section, a block or a text (src/fx/effects.ts).
 // Pick one, it plays right away; tweak it; ⌘Z undoes. They run on the published page too.
 import { useState } from 'react';
-import { Play, Plus, Trash2 } from 'lucide-react';
+import { Film, Play, Plus, Trash2 } from 'lucide-react';
 import type { ElementInfo } from '../../shared/protocol';
 import { defaultsOf, EFFECTS, type EffectCat, type EffectDef, type EffectUse, type Opts, type ParamDef } from '../../fx/effects';
-import { ColorField, Row, Segmented, Select, Slider, type Swatch } from '../fields';
+import { ColorField, Row, Segmented, Select, Slider, type Apply, type Swatch } from '../fields';
+import { uploadVideo } from '../server';
 
 const CAT_LABEL: Record<EffectCat, string> = { palco: 'Palco', secao: 'Seção', bloco: 'Bloco', texto: 'Texto' };
 
@@ -14,7 +15,46 @@ function catsFor(info: ElementInfo): EffectCat[] {
   return [first, ...(['palco', 'secao', 'bloco', 'texto'] as EffectCat[]).filter((c) => c !== first)];
 }
 
-function Param({ p, value, set, swatches }: { p: ParamDef; value: Opts[string] | undefined; set: (v: Opts[string]) => void; swatches: Swatch[] }) {
+/** "Vídeo no scroll": sobe o arquivo, o servidor converte com ffmpeg (sem IA) e a capa vira o fundo da seção. */
+function VideoParam({ value, onReady }: { value: string; onReady: (base: string, duration: number) => void }) {
+  const [step, setStep] = useState<{ phase: 'upload' | 'convert'; p: number } | null>(null);
+  const [err, setErr] = useState('');
+  const pick = async (file: File | undefined) => {
+    if (!file) return;
+    setErr('');
+    setStep({ phase: 'upload', p: 0 });
+    try {
+      const { base, duration } = await uploadVideo(file, (phase, p) => setStep({ phase, p }));
+      onReady(base, duration);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setStep(null);
+    }
+  };
+  const pct = step ? Math.round(step.p * 100) : 0;
+  return (
+    <Row label="Vídeo" hint={value ? undefined : 'MP4 ou MOV, de preferência 10–30 s, câmera andando sem cortes.'}>
+      <div className="fx-video">
+        {value && !step && <img className="fx-video-thumb" src={`/preview/${value}.jpg`} alt="" />}
+        {step ? (
+          <div className="fx-video-progress" role="status">
+            <span>{step.phase === 'upload' ? `Enviando… ${pct}%` : `Preparando o vídeo… ${pct}%`}</span>
+            <i style={{ width: `${step.phase === 'upload' ? pct * 0.2 : 20 + pct * 0.8}%` }} />
+          </div>
+        ) : (
+          <label className="btn btn-sm">
+            <Film size={13} /> {value ? 'Trocar vídeo' : 'Subir vídeo'}
+            <input type="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.m4v,.webm" hidden onChange={(e) => pick(e.target.files?.[0])} />
+          </label>
+        )}
+        {err && <p className="fx-video-err">{err}</p>}
+      </div>
+    </Row>
+  );
+}
+
+function Param({ p, value, set, setMany, swatches, apply }: { p: ParamDef; value: Opts[string] | undefined; set: (v: Opts[string]) => void; setMany: (patch: Opts) => void; swatches: Swatch[]; apply: Apply }) {
   const v = value ?? p.def;
   switch (p.type) {
     case 'range':
@@ -53,6 +93,18 @@ function Param({ p, value, set, swatches }: { p: ParamDef; value: Opts[string] |
           <input className="input" defaultValue={String(v)} onBlur={(e) => e.target.value !== v && set(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
         </Row>
       );
+    case 'video':
+      return (
+        <VideoParam
+          value={String(v || '')}
+          onReady={(base, duration) => {
+            // a duração fica junto: a Velocidade vira ritmo (segundos de vídeo por tela), igual para qualquer vídeo
+            setMany({ [p.k]: base, dur: Math.round(duration * 100) / 100 });
+            // a capa fica salva como fundo da seção: aparece no modo Editar e enquanto o vídeo carrega
+            apply({ 'background-image': `url("${base}.jpg")`, 'background-size': 'cover', 'background-position': 'center' }, 'commit');
+          }}
+        />
+      );
     case 'toggle':
       return (
         <Row label={p.label}>
@@ -63,8 +115,8 @@ function Param({ p, value, set, swatches }: { p: ParamDef; value: Opts[string] |
 }
 
 export function FxPanel({
-  info, setEffects, play, swatches,
-}: { info: ElementInfo; setEffects: (e: EffectUse[]) => void; play: () => void; swatches: Swatch[] }) {
+  info, setEffects, play, swatches, apply,
+}: { info: ElementInfo; setEffects: (e: EffectUse[]) => void; play: () => void; swatches: Swatch[]; apply: Apply }) {
   const used = info.effects || [];
   const cats = catsFor(info);
   const [cat, setCat] = useState<EffectCat>(cats[0]);
@@ -88,7 +140,8 @@ export function FxPanel({
       {used.map((u, i) => {
         const d = EFFECTS.find((x) => x.id === u.id);
         if (!d) return null;
-        const setOpt = (k: string, val: Opts[string]) => save(used.map((x, j) => (j === i ? { ...x, o: { ...x.o, [k]: val } } : x)));
+        const setMany = (patch: Opts) => save(used.map((x, j) => (j === i ? { ...x, o: { ...x.o, ...patch } } : x)));
+        const setOpt = (k: string, val: Opts[string]) => setMany({ [k]: val });
         return (
           <div key={u.id} className="fx-used">
             <div className="fx-used-head">
@@ -99,7 +152,7 @@ export function FxPanel({
               </button>
             </div>
             {d.params.map((p) => (
-              <Param key={p.k} p={p} value={u.o?.[p.k]} set={(val) => setOpt(p.k, val)} swatches={swatches} />
+              <Param key={p.k} p={p} value={u.o?.[p.k]} set={(val) => setOpt(p.k, val)} setMany={setMany} swatches={swatches} apply={apply} />
             ))}
           </div>
         );

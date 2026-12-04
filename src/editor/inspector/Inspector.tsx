@@ -175,7 +175,7 @@ export function Inspector(p: InspectorProps) {
           </>
         )}
         {tab === 'fx' && k !== 'body' && p.triggerPanel}
-        {tab === 'fx' && <FxPanel info={info} setEffects={p.setEffects} play={p.playMotion} swatches={p.swatches} />}
+        {tab === 'fx' && <FxPanel info={info} setEffects={p.setEffects} play={p.playMotion} swatches={p.swatches} apply={p.apply} />}
         {tab === 'motion' && k !== 'body' && <MotionPanel info={info} setMotion={p.setMotion} play={p.playMotion} />}
         {tab === 'layout' && (
           <>

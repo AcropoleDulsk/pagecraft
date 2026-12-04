@@ -408,7 +408,7 @@ body.scrubbing, body.scrubbing * { cursor: ew-resize !important; user-select: no
 .pv-name strong { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .pv-name span { font-size: 11px; color: var(--ink-3); }
 .pv-sep { width: 1px; height: 24px; background: var(--line); margin: 0 4px; }
-.ins-section-actions { display: flex; gap: 6px; padding: 0 14px 10px; }
+.ins-section-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 14px 10px; }
 .layer-swap { margin-left: auto; }
 
 /* Site tab: ready-made palettes and font pairs */
@@ -465,6 +465,13 @@ body.scrubbing, body.scrubbing * { cursor: ew-resize !important; user-select: no
 .fx-card-top b { font-size: 13px; font-weight: 600; }
 .fx-card-desc { font-size: 11.5px; line-height: 1.4; opacity: .75; }
 .fx-color { display: grid; gap: 6px; }
+.fx-video { display: grid; gap: 8px; }
+.fx-video-thumb { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; background: rgba(127,127,127,.15); }
+.fx-video .btn { justify-self: start; cursor: pointer; }
+.fx-video-progress { position: relative; display: grid; gap: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.fx-video-progress::after { content: ""; height: 4px; border-radius: 99px; background: rgba(127,127,127,.2); }
+.fx-video-progress i { position: absolute; left: 0; bottom: 0; height: 4px; border-radius: 99px; background: var(--accent); transition: width .3s ease; }
+.fx-video-err { margin: 0; font-size: 11.5px; color: var(--danger); }
 
 /* ── travar + vários selecionados ── */
 .layer .layer-lock.is-on { display: grid; color: var(--ink-3); }

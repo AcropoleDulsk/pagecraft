@@ -38,6 +38,8 @@ node icons.mjs  'http://127.0.0.1:4174/?file=fixture.html'                      
 node palco.mjs  'http://127.0.0.1:4174/?file=fixture.html' /tmp/pc/fixture.html   # estados/escuro, sol/lua, 6 efeitos de palco, volta byte a byte (26)
 node ux.mjs     'http://127.0.0.1:4174/?file=fixture.html'   # cadeado em cascata, Editar/Ver, pedágio, atualização (20; suba o servidor com PAGECRAFT_REPO=nodejs/node para ver o aviso)
 node cards.mjs  'http://127.0.0.1:4174/?file=landing.html'                         # clique no fundo de cada card
+# Vídeo no scroll: sobe um vídeo de verdade (precisa do ffmpeg), espera converter, Ver rola o vídeo, salva limpo (10)
+node scrollvideo.mjs 'http://127.0.0.1:4174/?file=fixture.html' /tmp/pc/fixture.html ~/algum-video.mp4
 ```
 
 Recopie o `fixture.html` antes de cada script (os testes salvam nele). Apague `chrome-prof/`
